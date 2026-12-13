@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { evaluateAntiSlopQuality } from "../apps/web/src/lib/ai-provider.js";
-import { getDb } from "../apps/web/src/lib/db/index.js";
+import { getDb, getSqliteInstance } from "../apps/web/src/lib/db/index.js";
 import { flashcards, studyNotes } from "../apps/web/src/lib/db/schema.js";
 import { listStudySkills, routeStudySkill } from "../apps/web/src/lib/skills-registry.js";
 
@@ -97,6 +97,7 @@ describe("Local SQLite Database Persistence", () => {
     expect(card.difficulty).toBe("new");
 
     try {
+      getSqliteInstance().close();
       fs.unlinkSync(tmpDb);
     } catch {
       // Ignore cleanup lock on Windows if still open
