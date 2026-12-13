@@ -20,7 +20,7 @@
     "start:web": "npm --workspace=apps/web run start",
     "validate-connection": "tsx scripts/validate-connection.ts",
     "validate-skills": "tsx scripts/validate-skills.ts",
-    "test": "vitest run",
+    "test": "vitest run --pool=forks",
     "test:watch": "vitest",
     "test:integration": "vitest run tests/integration.test.ts",
     "typecheck": "tsc --noEmit"
