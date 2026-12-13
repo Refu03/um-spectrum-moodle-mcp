@@ -1,0 +1,55 @@
+{
+  "name": "moodle-study-assistant",
+  "version": "1.0.0",
+  "description": "Moodle Study MCP Server and AI Study Skill for personal university tutoring, course material search, deadline tracking, and revision planning.",
+  "type": "module",
+  "workspaces": [
+    "apps/*"
+  ],
+  "main": "dist/index.js",
+  "bin": {
+    "moodle-study-mcp": "dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "build:web": "npm --workspace=apps/web run build",
+    "build:all": "npm run build && npm run build:web",
+    "dev": "npm --workspace=apps/web run dev",
+    "dev:mcp": "tsx src/index.ts",
+    "start": "node dist/index.js",
+    "start:web": "npm --workspace=apps/web run start",
+    "validate-connection": "tsx scripts/validate-connection.ts",
+    "validate-skills": "tsx scripts/validate-skills.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:integration": "vitest run tests/integration.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "moodle",
+    "education",
+    "study-assistant",
+    "lms"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "dotenv": "^16.4.7",
+    "jszip": "^3.10.1",
+    "mammoth": "^1.13.0",
+    "pdf-parse": "^2.4.5",
+    "xlsx": "^0.18.5",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}
