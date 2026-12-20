@@ -13,71 +13,133 @@ const SENSITIVE_KEYS = new Set([
   "token",
   "moodletoken",
   "moodle_token",
+  "moodlesession",
+  "moodle_session",
+  "moodlesessioncookie",
+  "moodle_session_cookie",
+  "sessioncookie",
+  "sesskey",
   "password",
   "secret",
   "authorization",
   "cookie",
+  "set-cookie",
 ]);
 
 /**
- * Redacts sensitive tokens from arbitrary strings, URLs, and nested objects.
+ * Extracts individual secret tokens from raw cookie/token strings so both full
+ * headers (e.g. "MoodleSession=abc123") and bare values ("abc123") are redacted.
  */
-export function redactSecrets(value: unknown, knownSecrets: string[] = []): unknown {
-  if (typeof value === "string") {
-    let redacted = value;
-    for (const secret of knownSecrets) {
-      if (secret && secret.length >= 4) {
+export function expandSecrets(secrets: Array<string | undefined | null>): string[] {
+  const expanded = new Set<string>();
+  for (const raw of secrets) {
+    if (!raw) continue;
+    const trimmed = raw.trim();
+    if (trimmed.length >= 4) {
+      expanded.add(trimmed);
+      const encoded = encodeURIComponent(trimmed);
+      if (encoded !== trimmed && encoded.length >= 4) {
+        expanded.add(encoded);
+      }
+    }
+    // Extract cookie values from "Name=Value; Name2=Value2"
+    for (const part of trimmed.split(";")) {
+      const eqIdx = part.indexOf("=");
+      if (eqIdx > 0) {
+        const val = part.slice(eqIdx + 1).trim();
+        if (val.length >= 4) {
+          expanded.add(val);
+          const encodedVal = encodeURIComponent(val);
+          if (encodedVal !== val && encodedVal.length >= 4) {
+            expanded.add(encodedVal);
+          }
+        }
+      }
+    }
+  }
+  return Array.from(expanded).sort((a, b) => b.length - a.length);
+}
+
+/**
+ * Redacts sensitive tokens and session cookies from arbitrary strings, URLs, and nested objects.
+ */
+export function redactSecrets(
+  value: unknown,
+  knownSecrets: Array<string | undefined | null> = []
+): unknown {
+  const expandedSecrets = expandSecrets(knownSecrets);
+
+  const redactInternal = (input: unknown): unknown => {
+    if (typeof input === "string") {
+      let redacted = input;
+      for (const secret of expandedSecrets) {
         redacted = redacted.split(secret).join("[REDACTED]");
       }
+      // Redact wstoken=... or token=... or sesskey=... in URLs / query strings / form bodies
+      redacted = redacted.replace(
+        /([?&](?:ws)?token=|(?:\b(?:ws)?token|sesskey)=)([^&\s"'`]+)/gi,
+        "$1[REDACTED]"
+      );
+      // Redact MoodleSession cookie values (including prefixed/suffixed variants like MoodleSessionumspectrum)
+      redacted = redacted.replace(
+        /(MoodleSession[A-Za-z0-9_-]*=)([^;\s&"'`]+)/gi,
+        "$1[REDACTED]"
+      );
+      // Redact Cookie header strings if echoed in errors or logs
+      redacted = redacted.replace(
+        /(Cookie\s*:\s*)([^\r\n]+)/gi,
+        "$1[REDACTED]"
+      );
+      // Redact Bearer tokens
+      redacted = redacted.replace(/(Bearer\s+)[^\s"'`]+/gi, "$1[REDACTED]");
+      return redacted;
     }
-    // Redact wstoken=... or token=... in URLs / query strings
-    redacted = redacted.replace(
-      /([?&](?:ws)?token=)([^&\s]+)/gi,
-      "$1[REDACTED]"
-    );
-    // Redact Bearer tokens
-    redacted = redacted.replace(/(Bearer\s+)[^\s]+/gi, "$1[REDACTED]");
-    return redacted;
-  }
 
-  if (Array.isArray(value)) {
-    return value.map((item) => redactSecrets(item, knownSecrets));
-  }
-
-  if (value !== null && typeof value === "object") {
-    if (value instanceof Error) {
-      return {
-        name: value.name,
-        message: redactSecrets(value.message, knownSecrets),
-      };
+    if (Array.isArray(input)) {
+      return input.map((item) => redactInternal(item));
     }
-    const output: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) {
-      if (SENSITIVE_KEYS.has(k.toLowerCase())) {
-        output[k] = "[REDACTED]";
-      } else {
-        output[k] = redactSecrets(v, knownSecrets);
+
+    if (input !== null && typeof input === "object") {
+      if (input instanceof Error) {
+        return {
+          name: input.name,
+          message: redactInternal(input.message),
+        };
       }
+      const output: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(input)) {
+        if (SENSITIVE_KEYS.has(k.toLowerCase())) {
+          output[k] = "[REDACTED]";
+        } else {
+          output[k] = redactInternal(v);
+        }
+      }
+      return output;
     }
-    return output;
-  }
 
-  return value;
+    return input;
+  };
+
+  return redactInternal(value);
 }
 
 export class Logger {
   private level: LogLevel;
   private secrets: string[];
 
-  constructor(level: LogLevel = "info", secrets: string[] = []) {
+  constructor(level: LogLevel = "info", secrets: Array<string | undefined | null> = []) {
     this.level = level;
-    this.secrets = secrets.filter((s) => Boolean(s && s.length >= 4));
+    this.secrets = expandSecrets(secrets);
   }
 
-  public addSecret(secret: string): void {
-    if (secret && secret.length >= 4 && !this.secrets.includes(secret)) {
-      this.secrets.push(secret);
+  public addSecret(secret: string | undefined | null): void {
+    if (!secret) return;
+    for (const item of expandSecrets([secret])) {
+      if (!this.secrets.includes(item)) {
+        this.secrets.push(item);
+      }
     }
+    this.secrets.sort((a, b) => b.length - a.length);
   }
 
   public setLevel(level: LogLevel): void {

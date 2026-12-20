@@ -125,6 +125,18 @@ function initializeTables(sqlite: Database.Database): void {
       value TEXT NOT NULL,
       updated_at INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS learning_progress (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      subject_slug TEXT NOT NULL,
+      topic_slug TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'not_started',
+      checks_passed INTEGER NOT NULL DEFAULT 0,
+      checks_total INTEGER NOT NULL DEFAULT 0,
+      last_viewed_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      UNIQUE(subject_slug, topic_slug)
+    );
   `);
 }
 

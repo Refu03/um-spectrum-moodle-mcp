@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { type StructuredWarning, toStructuredWarning } from "../moodle/errors.js";
 import type {
   MoodleAssignment,
   MoodleAssignmentsResponse,
@@ -65,18 +66,30 @@ function normalizeAssignment(
 async function fetchSubmissionStatusSafe(
   ctx: ToolContext,
   assignId: number,
-  userId: number
-): Promise<MoodleSubmissionStatusResponse | null> {
+  userId: number,
+  assignmentName?: string
+): Promise<{
+  status: MoodleSubmissionStatusResponse | null;
+  warning?: StructuredWarning;
+}> {
   if (!(await ctx.discovery.hasFunction("mod_assign_get_submission_status"))) {
-    return null;
+    return { status: null };
   }
   try {
-    return await ctx.client.call<MoodleSubmissionStatusResponse>(
+    const status = await ctx.client.call<MoodleSubmissionStatusResponse>(
       "mod_assign_get_submission_status",
       { assignid: assignId, userid: userId }
     );
-  } catch {
-    return null;
+    return { status };
+  } catch (err) {
+    return {
+      status: null,
+      warning: toStructuredWarning(
+        err,
+        { scope: "assignment_submission", itemId: assignId, itemName: assignmentName },
+        ctx.client.getKnownSecrets()
+      ),
+    };
   }
 }
 
@@ -110,24 +123,45 @@ export function registerAssignmentTools(server: McpServer, ctx: ToolContext): vo
         const userId = includeSubmissionStatus ? await ctx.discovery.getUserId() : 0;
 
         const assignments = [];
+        const warnings: StructuredWarning[] = [];
+        for (const w of res.warnings ?? []) {
+          warnings.push({
+            scope: "assignments",
+            itemId: w.itemid,
+            code: "MOODLE_WARNING",
+            moodleErrorCode: w.warningcode,
+            message: w.message,
+          });
+        }
         for (const course of res.courses ?? []) {
           for (const a of course.assignments ?? []) {
-            const sub = includeSubmissionStatus
-              ? await fetchSubmissionStatusSafe(ctx, a.id, userId)
-              : null;
+            const subRes = includeSubmissionStatus
+              ? await fetchSubmissionStatusSafe(ctx, a.id, userId, a.name)
+              : { status: null };
+            if (subRes.warning) warnings.push(subRes.warning);
             assignments.push(
-              normalizeAssignment(a, course.fullname, ctx.client.config.moodleBaseUrl, tz, sub)
+              normalizeAssignment(
+                a,
+                course.fullname,
+                ctx.client.config.moodleBaseUrl,
+                tz,
+                subRes.status
+              )
             );
           }
         }
 
-        return toolSuccess({
-          timezone: tz,
-          totalAssignments: assignments.length,
-          assignments,
-        });
+        return toolSuccess(
+          {
+            timezone: tz,
+            totalAssignments: assignments.length,
+            assignments,
+            ...(warnings.length > 0 ? { warnings } : {}),
+          },
+          ctx.client.getKnownSecrets()
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -155,28 +189,35 @@ export function registerAssignmentTools(server: McpServer, ctx: ToolContext): vo
         for (const course of res.courses ?? []) {
           const found = (course.assignments ?? []).find((a) => a.id === assignmentId);
           if (found) {
-            const sub = await fetchSubmissionStatusSafe(ctx, found.id, userId);
-            return toolSuccess({
-              found: true,
-              timezone: tz,
-              assignment: normalizeAssignment(
-                found,
-                course.fullname,
-                ctx.client.config.moodleBaseUrl,
-                tz,
-                sub
-              ),
-            });
+            const subRes = await fetchSubmissionStatusSafe(ctx, found.id, userId, found.name);
+            return toolSuccess(
+              {
+                found: true,
+                timezone: tz,
+                assignment: normalizeAssignment(
+                  found,
+                  course.fullname,
+                  ctx.client.config.moodleBaseUrl,
+                  tz,
+                  subRes.status
+                ),
+                ...(subRes.warning ? { warnings: [subRes.warning] } : {}),
+              },
+              ctx.client.getKnownSecrets()
+            );
           }
         }
 
-        return toolSuccess({
-          found: false,
-          assignmentId,
-          message: `Assignment ID ${assignmentId} was not found.`,
-        });
+        return toolSuccess(
+          {
+            found: false,
+            assignmentId,
+            message: `Assignment ID ${assignmentId} was not found.`,
+          },
+          ctx.client.getKnownSecrets()
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -202,27 +243,30 @@ export function registerAssignmentTools(server: McpServer, ctx: ToolContext): vo
         );
 
         const sub = status.lastattempt?.submission;
-        return toolSuccess({
-          assignmentId,
-          timezone: tz,
-          submission: sub
-            ? {
-                id: sub.id,
-                attemptNumber: sub.attemptnumber,
-                status: sub.status,
-                gradingStatus: sub.gradingstatus ?? null,
-                timeCreated: formatMoodleTimestamp(sub.timecreated, tz),
-                timeModified: formatMoodleTimestamp(sub.timemodified, tz),
-              }
-            : null,
-          locked: status.lastattempt?.locked ?? null,
-          graded: status.lastattempt?.graded ?? null,
-          extensionDueDate: status.lastattempt?.extensionduedate
-            ? formatMoodleTimestamp(status.lastattempt.extensionduedate, tz)
-            : null,
-        });
+        return toolSuccess(
+          {
+            assignmentId,
+            timezone: tz,
+            submission: sub
+              ? {
+                  id: sub.id,
+                  attemptNumber: sub.attemptnumber,
+                  status: sub.status,
+                  gradingStatus: sub.gradingstatus ?? null,
+                  timeCreated: formatMoodleTimestamp(sub.timecreated, tz),
+                  timeModified: formatMoodleTimestamp(sub.timemodified, tz),
+                }
+              : null,
+            locked: status.lastattempt?.locked ?? null,
+            graded: status.lastattempt?.graded ?? null,
+            extensionDueDate: status.lastattempt?.extensionduedate
+              ? formatMoodleTimestamp(status.lastattempt.extensionduedate, tz)
+              : null,
+          },
+          ctx.client.getKnownSecrets()
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -256,17 +300,20 @@ export function registerAssignmentTools(server: McpServer, ctx: ToolContext): vo
           }))
         );
 
-        return toolSuccess({
-          assignmentId,
-          timezone: tz,
-          hasFeedback: Boolean(fb?.gradefordisplay || comments.length > 0),
-          gradeForDisplay: fb?.gradefordisplay ? htmlToPlainText(fb.gradefordisplay) : null,
-          rawGrade: fb?.grade?.grade ?? null,
-          gradedDate: formatMoodleTimestamp(fb?.gradeddate, tz),
-          comments,
-        });
+        return toolSuccess(
+          {
+            assignmentId,
+            timezone: tz,
+            hasFeedback: Boolean(fb?.gradefordisplay || comments.length > 0),
+            gradeForDisplay: fb?.gradefordisplay ? htmlToPlainText(fb.gradefordisplay) : null,
+            rawGrade: fb?.grade?.grade ?? null,
+            gradedDate: formatMoodleTimestamp(fb?.gradeddate, tz),
+            comments,
+          },
+          ctx.client.getKnownSecrets()
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -300,9 +347,12 @@ export function registerAssignmentTools(server: McpServer, ctx: ToolContext): vo
         const cutoff = now + daysAhead * 86400;
 
         const upcoming = [];
+        const warnings: StructuredWarning[] = [];
         for (const course of res.courses ?? []) {
           for (const a of course.assignments ?? []) {
-            const sub = await fetchSubmissionStatusSafe(ctx, a.id, userId);
+            const subRes = await fetchSubmissionStatusSafe(ctx, a.id, userId, a.name);
+            if (subRes.warning) warnings.push(subRes.warning);
+            const sub = subRes.status;
             const effectiveDue = sub?.lastattempt?.extensionduedate || a.duedate;
             if (!effectiveDue || effectiveDue < now || effectiveDue > cutoff) {
               continue;
@@ -325,13 +375,17 @@ export function registerAssignmentTools(server: McpServer, ctx: ToolContext): vo
         const cleaned = upcoming.map(({ _sortDue, ...rest }) => rest);
         const paged = paginate(cleaned, page, perPage);
 
-        return toolSuccess({
-          timezone: tz,
-          daysAhead,
-          ...paged,
-        });
+        return toolSuccess(
+          {
+            timezone: tz,
+            daysAhead,
+            ...paged,
+            ...(warnings.length > 0 ? { warnings } : {}),
+          },
+          ctx.client.getKnownSecrets()
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -359,10 +413,13 @@ export function registerAssignmentTools(server: McpServer, ctx: ToolContext): vo
         const overdueUnsubmitted = [];
         const submittedAwaitingGrading = [];
         const pastAndGraded = [];
+        const warnings: StructuredWarning[] = [];
 
         for (const course of res.courses ?? []) {
           for (const a of course.assignments ?? []) {
-            const sub = await fetchSubmissionStatusSafe(ctx, a.id, userId);
+            const subRes = await fetchSubmissionStatusSafe(ctx, a.id, userId, a.name);
+            if (subRes.warning) warnings.push(subRes.warning);
+            const sub = subRes.status;
             const effectiveDue = sub?.lastattempt?.extensionduedate || a.duedate;
             if (!effectiveDue || effectiveDue >= now) {
               continue;
@@ -385,19 +442,23 @@ export function registerAssignmentTools(server: McpServer, ctx: ToolContext): vo
           }
         }
 
-        return toolSuccess({
-          timezone: tz,
-          counts: {
-            overdueUnsubmitted: overdueUnsubmitted.length,
-            submittedAwaitingGrading: submittedAwaitingGrading.length,
-            pastAndGraded: pastAndGraded.length,
+        return toolSuccess(
+          {
+            timezone: tz,
+            counts: {
+              overdueUnsubmitted: overdueUnsubmitted.length,
+              submittedAwaitingGrading: submittedAwaitingGrading.length,
+              pastAndGraded: pastAndGraded.length,
+            },
+            overdueUnsubmitted,
+            submittedAwaitingGrading,
+            pastAndGraded,
+            ...(warnings.length > 0 ? { warnings } : {}),
           },
-          overdueUnsubmitted,
-          submittedAwaitingGrading,
-          pastAndGraded,
-        });
+          ctx.client.getKnownSecrets()
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );

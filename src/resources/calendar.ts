@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { MoodleCalendarEventsResponse } from "../moodle/types.js";
 import type { ToolContext } from "../tools/helpers.js";
 import { formatMoodleTimestamp } from "../utils/dates.js";
+import { redactSecrets } from "../utils/logger.js";
 
 export function registerCalendarResource(server: McpServer, ctx: ToolContext): void {
   server.registerResource(
@@ -44,7 +45,11 @@ export function registerCalendarResource(server: McpServer, ctx: ToolContext): v
           {
             uri: uri.href,
             mimeType: "application/json",
-            text: JSON.stringify({ timezone: tz, events }, null, 2),
+            text: JSON.stringify(
+              redactSecrets({ timezone: tz, events }, ctx.client.getKnownSecrets()),
+              null,
+              2
+            ),
           },
         ],
       };

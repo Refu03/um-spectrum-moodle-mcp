@@ -2,6 +2,7 @@ import { loadConfig } from "../src/config/config.js";
 import { MoodleClient } from "../src/moodle/client.js";
 import { MoodleDiscovery } from "../src/moodle/discovery.js";
 import type { MoodleCourse } from "../src/moodle/types.js";
+import { redactSecrets } from "../src/utils/logger.js";
 
 const EXPECTED_FUNCTIONS = [
   "core_webservice_get_site_info",
@@ -32,6 +33,7 @@ async function main(): Promise<void> {
   const siteInfo = await discovery.getSiteInfo(true);
   console.log(`Site Name      : ${siteInfo.sitename}`);
   console.log(`Site URL       : ${siteInfo.siteurl}`);
+  console.log(`Auth Mode      : ${client.getPrimaryAuthMode()} (session fallback: ${client.hasSessionFallback() ? "yes" : "no"})`);
   console.log(`Moodle Release : ${siteInfo.release ?? "unknown"}`);
   console.log(`Moodle Version : ${siteInfo.version ?? "unknown"}`);
   console.log(`Authenticated  : ${siteInfo.fullname} (userid=${siteInfo.userid})`);
@@ -56,6 +58,10 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error("Connection validation failed:", err instanceof Error ? err.message : String(err));
+  const raw = err instanceof Error ? err.message : String(err);
+  const safe = String(
+    redactSecrets(raw, [process.env.MOODLE_TOKEN, process.env.MOODLE_SESSION_COOKIE])
+  );
+  console.error("Connection validation failed:", safe);
   process.exit(1);
 });

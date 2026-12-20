@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { type StructuredWarning, toStructuredWarning } from "../moodle/errors.js";
 import type {
   MoodleForum,
   MoodleForumDiscussionsResponse,
@@ -47,12 +48,15 @@ export function registerForumTools(server: McpServer, ctx: ToolContext): void {
           url: `${ctx.client.config.moodleBaseUrl}/mod/forum/view.php?id=${f.cmid}`,
         }));
 
-        return toolSuccess({
-          totalForums: normalized.length,
-          forums: normalized,
-        });
+        return toolSuccess(
+          {
+            totalForums: normalized.length,
+            forums: normalized,
+          },
+          ctx.client.getKnownSecrets()
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -83,6 +87,8 @@ export function registerForumTools(server: McpServer, ctx: ToolContext): void {
         );
 
         const announcements = [];
+        const warnings: StructuredWarning[] = [];
+        const secrets = ctx.client.getKnownSecrets();
         for (const forum of newsForums) {
           try {
             const res = await ctx.client.call<MoodleForumDiscussionsResponse>(
@@ -109,19 +115,33 @@ export function registerForumTools(server: McpServer, ctx: ToolContext): void {
                 _sortTs: d.timemodified || d.created,
               });
             }
-          } catch {
-            // Skip inaccessible announcement forums
+          } catch (err) {
+            warnings.push(
+              toStructuredWarning(
+                err,
+                {
+                  scope: "forum_discussions",
+                  itemId: forum.id,
+                  itemName: `${courseMap.get(forum.course)?.shortname ?? `Course ${forum.course}`} / ${forum.name}`,
+                },
+                secrets
+              )
+            );
           }
         }
 
         announcements.sort((a, b) => b._sortTs - a._sortTs);
-        return toolSuccess({
-          timezone: tz,
-          totalAnnouncements: announcements.length,
-          announcements: announcements.map(({ _sortTs: _s, ...rest }) => rest),
-        });
+        return toolSuccess(
+          {
+            timezone: tz,
+            totalAnnouncements: announcements.length,
+            announcements: announcements.map(({ _sortTs: _s, ...rest }) => rest),
+            ...(warnings.length > 0 ? { warnings } : {}),
+          },
+          secrets
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -163,15 +183,19 @@ export function registerForumTools(server: McpServer, ctx: ToolContext): void {
           url: `${ctx.client.config.moodleBaseUrl}/mod/forum/discuss.php?d=${d.discussion || d.id}`,
         }));
 
-        return toolSuccess({
-          forumId,
-          timezone: tz,
-          page,
-          perPage,
-          discussions,
-        });
+        return toolSuccess(
+          {
+            forumId,
+            timezone: tz,
+            page,
+            perPage,
+            discussions,
+            ...(res.warnings && res.warnings.length > 0 ? { moodleWarnings: res.warnings } : {}),
+          },
+          ctx.client.getKnownSecrets()
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -204,14 +228,18 @@ export function registerForumTools(server: McpServer, ctx: ToolContext): void {
             message: htmlToPlainText(p.message),
           }));
 
-        return toolSuccess({
-          discussionId,
-          timezone: tz,
-          totalPosts: posts.length,
-          posts,
-        });
+        return toolSuccess(
+          {
+            discussionId,
+            timezone: tz,
+            totalPosts: posts.length,
+            posts,
+            ...(res.warnings && res.warnings.length > 0 ? { moodleWarnings: res.warnings } : {}),
+          },
+          ctx.client.getKnownSecrets()
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );

@@ -1,7 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import dotenv from "dotenv";
-import { type AppConfig, ConfigurationError, loadConfig } from "@moodle-core/config/config.js";
+import {
+  type AppConfig,
+  ConfigurationError,
+  getConfigSecrets,
+  loadConfig,
+} from "@moodle-core/config/config.js";
 import { MoodleClient } from "@moodle-core/moodle/client.js";
 import { MoodleDiscovery } from "@moodle-core/moodle/discovery.js";
 import { Logger } from "@moodle-core/utils/logger.js";
@@ -42,7 +47,7 @@ export function getMoodleService(forceReload = false): MoodleServiceHandle {
 
   try {
     const config = loadConfig(process.env);
-    const logger = new Logger(config.logLevel, [config.moodleToken]);
+    const logger = new Logger(config.logLevel, getConfigSecrets(config));
     const client = new MoodleClient({ config, logger });
     const discovery = new MoodleDiscovery(client);
     cachedHandle = { configured: true, config, client, discovery };

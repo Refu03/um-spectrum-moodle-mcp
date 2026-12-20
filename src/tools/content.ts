@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { type StructuredWarning, toStructuredWarning } from "../moodle/errors.js";
 import type { MoodleCourseModule, MoodleCourseSection } from "../moodle/types.js";
 import { htmlToPlainText } from "../moodle/validators.js";
 import { formatMoodleTimestamp } from "../utils/dates.js";
@@ -88,14 +89,17 @@ export function registerContentTools(server: McpServer, ctx: ToolContext): void 
             modules: includeHidden ? s.modules : s.modules.filter((m) => m.visible),
           }));
 
-        return toolSuccess({
-          courseId,
-          timezone: tz,
-          sectionCount: normalized.length,
-          sections: normalized,
-        });
+        return toolSuccess(
+          {
+            courseId,
+            timezone: tz,
+            sectionCount: normalized.length,
+            sections: normalized,
+          },
+          ctx.client.getKnownSecrets()
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -145,14 +149,17 @@ export function registerContentTools(server: McpServer, ctx: ToolContext): void 
           });
         }
 
-        return toolSuccess({
-          found: true,
-          courseId,
-          timezone: tz,
-          section: normalizeSection(match, tz),
-        });
+        return toolSuccess(
+          {
+            found: true,
+            courseId,
+            timezone: tz,
+            section: normalizeSection(match, tz),
+          },
+          ctx.client.getKnownSecrets()
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -204,14 +211,17 @@ export function registerContentTools(server: McpServer, ctx: ToolContext): void 
           }
         }
 
-        return toolSuccess({
-          courseId,
-          filter: { modname: modname ?? null, sectionNumber: sectionNumber ?? null },
-          totalModules: results.length,
-          modules: results,
-        });
+        return toolSuccess(
+          {
+            courseId,
+            filter: { modname: modname ?? null, sectionNumber: sectionNumber ?? null },
+            totalModules: results.length,
+            modules: results,
+          },
+          ctx.client.getKnownSecrets()
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -257,6 +267,7 @@ export function registerContentTools(server: McpServer, ctx: ToolContext): void 
         }
 
         let pageContent: string | null = null;
+        const warnings: StructuredWarning[] = [];
         if (
           foundModule.modname === "page" &&
           (await ctx.discovery.hasFunction("mod_page_get_pages_by_courses"))
@@ -269,24 +280,34 @@ export function registerContentTools(server: McpServer, ctx: ToolContext): void 
             if (page?.content) {
               pageContent = htmlToPlainText(page.content);
             }
-          } catch {
-            // Optional enrichment; keep module metadata even if mod_page API is restricted
+          } catch (err) {
+            warnings.push(
+              toStructuredWarning(
+                err,
+                { scope: "page_content", itemId: cmid, itemName: foundModule.name },
+                ctx.client.getKnownSecrets()
+              )
+            );
           }
         }
 
-        return toolSuccess({
-          found: true,
-          courseId,
-          section: {
-            id: foundSection.id,
-            sectionNumber: foundSection.section,
-            name: foundSection.name,
+        return toolSuccess(
+          {
+            found: true,
+            courseId,
+            section: {
+              id: foundSection.id,
+              sectionNumber: foundSection.section,
+              name: foundSection.name,
+            },
+            module: normalizeModule(foundModule, tz),
+            pageContent,
+            ...(warnings.length > 0 ? { warnings } : {}),
           },
-          module: normalizeModule(foundModule, tz),
-          pageContent,
-        });
+          ctx.client.getKnownSecrets()
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -347,6 +368,8 @@ export function registerContentTools(server: McpServer, ctx: ToolContext): void 
         }
 
         const matches: SearchMatch[] = [];
+        const warnings: StructuredWarning[] = [];
+        const secrets = ctx.client.getKnownSecrets();
 
         for (const course of targetCourses) {
           let sections: MoodleCourseSection[];
@@ -355,7 +378,14 @@ export function registerContentTools(server: McpServer, ctx: ToolContext): void 
               "core_course_get_contents",
               { courseid: course.id }
             );
-          } catch {
+          } catch (err) {
+            warnings.push(
+              toStructuredWarning(
+                err,
+                { scope: "course_contents", itemId: course.id, itemName: course.fullname },
+                secrets
+              )
+            );
             continue;
           }
 
@@ -410,15 +440,19 @@ export function registerContentTools(server: McpServer, ctx: ToolContext): void 
         matches.sort((a, b) => b.score - a.score);
         const top = matches.slice(0, limit);
 
-        return toolSuccess({
-          query,
-          courseId: courseId ?? null,
-          totalMatches: matches.length,
-          returned: top.length,
-          matches: top,
-        });
+        return toolSuccess(
+          {
+            query,
+            courseId: courseId ?? null,
+            totalMatches: matches.length,
+            returned: top.length,
+            matches: top,
+            ...(warnings.length > 0 ? { warnings } : {}),
+          },
+          secrets
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );

@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { type StructuredWarning, toStructuredWarning } from "../moodle/errors.js";
 import type {
   MoodleQuiz,
   MoodleQuizBestGradeResponse,
@@ -65,13 +66,17 @@ export function registerQuizTools(server: McpServer, ctx: ToolContext): void {
           )
         );
 
-        return toolSuccess({
-          timezone: tz,
-          totalQuizzes: quizzes.length,
-          quizzes,
-        });
+        return toolSuccess(
+          {
+            timezone: tz,
+            totalQuizzes: quizzes.length,
+            quizzes,
+            ...(res.warnings && res.warnings.length > 0 ? { moodleWarnings: res.warnings } : {}),
+          },
+          ctx.client.getKnownSecrets()
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -105,6 +110,8 @@ export function registerQuizTools(server: McpServer, ctx: ToolContext): void {
         }
 
         const tz = ctx.client.config.defaultTimezone;
+        const secrets = ctx.client.getKnownSecrets();
+        const warnings: StructuredWarning[] = [];
         let bestGrade: MoodleQuizBestGradeResponse | null = null;
         if (await ctx.discovery.hasFunction("mod_quiz_get_user_best_grade")) {
           try {
@@ -113,26 +120,37 @@ export function registerQuizTools(server: McpServer, ctx: ToolContext): void {
               "mod_quiz_get_user_best_grade",
               { quizid: quizId, userid: userId }
             );
-          } catch {
+          } catch (err) {
             bestGrade = null;
+            warnings.push(
+              toStructuredWarning(
+                err,
+                { scope: "quiz_best_grade", itemId: quizId, itemName: quiz.name },
+                secrets
+              )
+            );
           }
         }
 
-        return toolSuccess({
-          found: true,
-          timezone: tz,
-          quiz: normalizeQuiz(
-            quiz,
-            courseMap.get(quiz.course)?.fullname ?? `Course ${quiz.course}`,
-            ctx.client.config.moodleBaseUrl,
-            tz
-          ),
-          bestGrade: bestGrade
-            ? { hasGrade: bestGrade.hasgrade, grade: bestGrade.grade ?? null }
-            : null,
-        });
+        return toolSuccess(
+          {
+            found: true,
+            timezone: tz,
+            quiz: normalizeQuiz(
+              quiz,
+              courseMap.get(quiz.course)?.fullname ?? `Course ${quiz.course}`,
+              ctx.client.config.moodleBaseUrl,
+              tz
+            ),
+            bestGrade: bestGrade
+              ? { hasGrade: bestGrade.hasgrade, grade: bestGrade.grade ?? null }
+              : null,
+            ...(warnings.length > 0 ? { warnings } : {}),
+          },
+          secrets
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -154,13 +172,16 @@ export function registerQuizTools(server: McpServer, ctx: ToolContext): void {
           "mod_quiz_get_user_best_grade",
           { quizid: quizId, userid: userId }
         );
-        return toolSuccess({
-          quizId,
-          hasGrade: res.hasgrade,
-          grade: res.hasgrade ? res.grade ?? null : null,
-        });
+        return toolSuccess(
+          {
+            quizId,
+            hasGrade: res.hasgrade,
+            grade: res.hasgrade ? res.grade ?? null : null,
+          },
+          ctx.client.getKnownSecrets()
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -213,15 +234,18 @@ export function registerQuizTools(server: McpServer, ctx: ToolContext): void {
             };
           });
 
-        return toolSuccess({
-          timezone: tz,
-          daysAhead,
-          note: "Moodle exposes quizzes generically; formal university exams may also appear in course announcements or external timetables.",
-          totalUpcoming: upcoming.length,
-          items: upcoming,
-        });
+        return toolSuccess(
+          {
+            timezone: tz,
+            daysAhead,
+            note: "Moodle exposes quizzes generically; formal university exams may also appear in course announcements or external timetables.",
+            totalUpcoming: upcoming.length,
+            items: upcoming,
+          },
+          ctx.client.getKnownSecrets()
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );

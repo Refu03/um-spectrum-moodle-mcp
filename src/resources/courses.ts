@@ -8,14 +8,19 @@ import type {
 import { htmlToPlainText } from "../moodle/validators.js";
 import { fetchEnrolledCourses, getCourseViewUrl, type ToolContext } from "../tools/helpers.js";
 import { formatMoodleTimestamp } from "../utils/dates.js";
+import { redactSecrets } from "../utils/logger.js";
 
-function jsonResource(uri: string, data: unknown) {
+function jsonResource(
+  uri: string,
+  data: unknown,
+  knownSecrets: Array<string | undefined | null> = []
+) {
   return {
     contents: [
       {
         uri,
         mimeType: "application/json",
-        text: JSON.stringify(data, null, 2),
+        text: JSON.stringify(redactSecrets(data, knownSecrets), null, 2),
       },
     ],
   };
@@ -32,15 +37,19 @@ export function registerCourseResources(server: McpServer, ctx: ToolContext): vo
     },
     async (uri) => {
       const info = await ctx.discovery.getSiteInfo();
-      return jsonResource(uri.href, {
-        sitename: info.sitename,
-        siteurl: info.siteurl,
-        version: info.version ?? null,
-        release: info.release ?? null,
-        userid: info.userid,
-        fullname: info.fullname,
-        username: info.username,
-      });
+      return jsonResource(
+        uri.href,
+        {
+          sitename: info.sitename,
+          siteurl: info.siteurl,
+          version: info.version ?? null,
+          release: info.release ?? null,
+          userid: info.userid,
+          fullname: info.fullname,
+          username: info.username,
+        },
+        ctx.client.getKnownSecrets()
+      );
     }
   );
 
@@ -65,7 +74,8 @@ export function registerCourseResources(server: McpServer, ctx: ToolContext): vo
           startDate: formatMoodleTimestamp(c.startdate, tz),
           endDate: formatMoodleTimestamp(c.enddate, tz),
           url: getCourseViewUrl(ctx.client.config.moodleBaseUrl, c.id),
-        }))
+        })),
+        ctx.client.getKnownSecrets()
       );
     }
   );
@@ -85,15 +95,19 @@ export function registerCourseResources(server: McpServer, ctx: ToolContext): vo
       if (!course) {
         return jsonResource(uri.href, { found: false, courseId: id });
       }
-      return jsonResource(uri.href, {
-        found: true,
-        id: course.id,
-        fullname: course.fullname,
-        shortname: course.shortname,
-        summary: htmlToPlainText(course.summary),
-        progress: course.progress ?? null,
-        url: getCourseViewUrl(ctx.client.config.moodleBaseUrl, course.id),
-      });
+      return jsonResource(
+        uri.href,
+        {
+          found: true,
+          id: course.id,
+          fullname: course.fullname,
+          shortname: course.shortname,
+          summary: htmlToPlainText(course.summary),
+          progress: course.progress ?? null,
+          url: getCourseViewUrl(ctx.client.config.moodleBaseUrl, course.id),
+        },
+        ctx.client.getKnownSecrets()
+      );
     }
   );
 
@@ -123,7 +137,8 @@ export function registerCourseResources(server: McpServer, ctx: ToolContext): vo
             modname: m.modname,
             files: (m.contents ?? []).map((f) => f.filename),
           })),
-        }))
+        })),
+        ctx.client.getKnownSecrets()
       );
     }
   );
@@ -149,7 +164,7 @@ export function registerCourseResources(server: McpServer, ctx: ToolContext): vo
         dueDate: formatMoodleTimestamp(a.duedate, tz),
         maxGrade: a.grade,
       }));
-      return jsonResource(uri.href, { courseId: id, assignments });
+      return jsonResource(uri.href, { courseId: id, assignments }, ctx.client.getKnownSecrets());
     }
   );
 
@@ -175,7 +190,7 @@ export function registerCourseResources(server: McpServer, ctx: ToolContext): vo
         gradeMax: i.grademax ?? null,
         percentageFormatted: i.percentageformatted ? htmlToPlainText(i.percentageformatted) : null,
       }));
-      return jsonResource(uri.href, { courseId: id, gradeItems: items });
+      return jsonResource(uri.href, { courseId: id, gradeItems: items }, ctx.client.getKnownSecrets());
     }
   );
 
@@ -201,7 +216,7 @@ export function registerCourseResources(server: McpServer, ctx: ToolContext): vo
         closingDate: formatMoodleTimestamp(q.timeclose, tz),
         timeLimitSeconds: q.timelimit ?? 0,
       }));
-      return jsonResource(uri.href, { courseId: id, quizzes });
+      return jsonResource(uri.href, { courseId: id, quizzes }, ctx.client.getKnownSecrets());
     }
   );
 }

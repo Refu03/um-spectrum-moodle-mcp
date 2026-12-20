@@ -12,7 +12,13 @@ export interface DocumentMetadata {
   moduleId?: number;
   moduleName?: string;
   totalUnits?: number;
+  totalPages?: number;
+  totalSlides?: number;
+  totalSheets?: number;
+  totalSections?: number;
   unitType?: DocumentUnitType;
+  totalCharacters?: number;
+  estimatedTokens?: number;
 }
 
 export interface DocumentUnit {
@@ -20,6 +26,33 @@ export interface DocumentUnit {
   unitType: DocumentUnitType;
   label: string;
   text: string;
+  extra?: Record<string, unknown>;
+}
+
+export interface DocumentOutlineItem {
+  unitNumber: number;
+  unitType: DocumentUnitType;
+  label: string;
+  charCount: number;
+  preview: string;
+  extra?: Record<string, unknown>;
+}
+
+export interface DocumentRangeSelection {
+  units: DocumentUnit[];
+  totalUnits: number;
+  totalPages?: number;
+  totalSlides?: number;
+  totalSheets?: number;
+  totalSections?: number;
+  unitType: DocumentUnitType | null;
+  returnedRange: {
+    start: number;
+    end: number;
+    unitType: DocumentUnitType;
+  } | null;
+  truncated: boolean;
+  truncationReason?: string;
 }
 
 export interface DocumentChunk {

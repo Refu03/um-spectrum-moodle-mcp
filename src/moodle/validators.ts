@@ -25,17 +25,17 @@ export function htmlToPlainText(html: string | undefined | null): string {
 }
 
 /**
- * Validates that a Moodle file URL belongs to the configured Moodle host
+ * Validates that a URL belongs to the configured Moodle host over HTTP/HTTPS
  * (prevents SSRF against internal/arbitrary external hosts).
  */
-export function validateMoodleFileUrl(fileUrl: string, moodleBaseUrl: string): URL {
-  let parsedFileUrl: URL;
+export function validateSameHostMoodleUrl(targetUrl: string, moodleBaseUrl: string): URL {
+  let parsedTarget: URL;
   let parsedBaseUrl: URL;
 
   try {
-    parsedFileUrl = new URL(fileUrl);
+    parsedTarget = new URL(targetUrl);
   } catch {
-    throw new MoodleError("Invalid file URL format.", {
+    throw new MoodleError("Invalid URL format.", {
       code: "SSRF_BLOCKED",
     });
   }
@@ -48,24 +48,37 @@ export function validateMoodleFileUrl(fileUrl: string, moodleBaseUrl: string): U
     });
   }
 
-  if (parsedFileUrl.protocol !== "https:" && parsedFileUrl.protocol !== "http:") {
+  if (parsedTarget.protocol !== "https:" && parsedTarget.protocol !== "http:") {
     throw new MoodleError(
-      `Blocked file URL with unsupported protocol '${parsedFileUrl.protocol}'.`,
+      `Blocked URL with unsupported protocol '${parsedTarget.protocol}'.`,
       { code: "SSRF_BLOCKED" }
     );
   }
 
-  if (parsedFileUrl.host.toLowerCase() !== parsedBaseUrl.host.toLowerCase()) {
+  if (parsedTarget.host.toLowerCase() !== parsedBaseUrl.host.toLowerCase()) {
     throw new MoodleError(
-      `Blocked file URL host '${parsedFileUrl.host}' because it does not match configured Moodle host '${parsedBaseUrl.host}'.`,
+      `Blocked URL host '${parsedTarget.host}' because it does not match configured Moodle host '${parsedBaseUrl.host}'.`,
       { code: "SSRF_BLOCKED" }
     );
   }
+
+  return parsedTarget;
+}
+
+/**
+ * Validates that a Moodle file URL belongs to the configured Moodle host
+ * and points to a permitted Moodle pluginfile endpoint
+ * (prevents SSRF against internal/arbitrary external hosts).
+ */
+export function validateMoodleFileUrl(fileUrl: string, moodleBaseUrl: string): URL {
+  const parsedFileUrl = validateSameHostMoodleUrl(fileUrl, moodleBaseUrl);
+  const parsedBaseUrl = new URL(moodleBaseUrl);
 
   const basePath = parsedBaseUrl.pathname.replace(/\/+$/, "");
   const allowedPrefixes = [
     `${basePath}/webservice/pluginfile.php`,
     `${basePath}/pluginfile.php`,
+    `${basePath}/tokenpluginfile.php`,
   ];
 
   const isAllowedPath = allowedPrefixes.some((prefix) =>
@@ -80,4 +93,19 @@ export function validateMoodleFileUrl(fileUrl: string, moodleBaseUrl: string): U
   }
 
   return parsedFileUrl;
+}
+
+/**
+ * Checks whether a redirect URL points to a Moodle login/SSO page.
+ */
+export function isMoodleLoginUrl(url: URL, moodleBaseUrl: string): boolean {
+  const basePath = new URL(moodleBaseUrl).pathname.replace(/\/+$/, "");
+  const path = url.pathname.toLowerCase();
+  return (
+    path.startsWith(`${basePath.toLowerCase()}/login/`) ||
+    path === `${basePath.toLowerCase()}/login` ||
+    path.includes("/auth/shibboleth/") ||
+    path.includes("/auth/oidc/") ||
+    path.includes("/auth/oauth2/")
+  );
 }

@@ -114,12 +114,14 @@ describe("MCP Server Handshake & Discovery", () => {
     expect(toolNames).toContain("moodle_analyse_academic_performance");
     expect(toolNames).toContain("moodle_get_study_dashboard");
     expect(toolNames).toContain("moodle_prepare_revision_materials");
+    expect(toolNames).toContain("moodle_get_changes_since_last_sync");
 
     const resources = await mcpClient.listResources();
     const resourceUris = resources.resources.map((r) => r.uri);
     expect(resourceUris).toContain("moodle://me/site-info");
     expect(resourceUris).toContain("moodle://me/courses");
     expect(resourceUris).toContain("moodle://dashboard");
+    expect(resourceUris).toContain("moodle://changes/since-last-sync");
     expect(resourceUris).toContain("moodle://calendar/upcoming");
 
     const templates = await mcpClient.listResourceTemplates();

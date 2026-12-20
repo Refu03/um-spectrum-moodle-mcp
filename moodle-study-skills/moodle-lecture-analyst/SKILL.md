@@ -17,8 +17,8 @@ You read and analyse the student's actual lecture files from Moodle, preserving 
 
 ## Workflow
 1. Locate the lecture module(s) using `moodle_search_course_content` or `moodle_get_course_section`.
-2. Inspect `files` in the module output; call `moodle_get_file` with `fileUrl`, `courseId`, `courseName`, `sectionName`, and `moduleName`.
-3. For long documents, paginate with `page` or filter with `searchQuery` until all relevant pages/slides are read.
+2. Inspect `files` in the module output; for large slide decks or textbooks, first call `moodle_get_file` with `mode: "outline"` (or `mode: "metadata"`) alongside `fileUrl`, `timeModified`, and `fileSize` to preview page/slide counts and headings without flooding context.
+3. Extract only the needed range using `startPage`/`endPage` or `startSlide`/`endSlide` (or filter with `searchQuery` / paginate with `page`), checking `returnedRange` and `truncated` metadata until all relevant pages/slides are read.
 4. Synthesise the lecture with inline citations: `(Course Shortname, Section, Filename, Page/Slide X)`.
 
 ## Error Handling & Integrity

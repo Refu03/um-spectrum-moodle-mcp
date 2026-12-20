@@ -2,8 +2,11 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { ArrowRight, BookOpen, Sparkles } from "lucide-react";
 import { ProvenanceBadge } from "@/components/ProvenanceBadge";
 import { useStudyContext } from "@/components/StudyContext";
+import { CALCULUS_CHAPTERS } from "@/lib/curriculum/registry";
+import { CALCULUS_TOPICS } from "@/lib/curriculum/calculus";
 
 interface DashboardData {
   moodleConfigured: boolean;
@@ -58,12 +61,23 @@ interface DashboardData {
 export default function DashboardPage() {
   const { activeCourseName, setActiveCourse } = useStudyContext();
   const [data, setData] = useState<DashboardData | null>(null);
+  const [calcProg, setCalcProg] = useState<{
+    completedCount: number;
+    lastViewedTopic: string | null;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    fetch("/api/moodle/dashboard")
-      .then((r) => r.json())
-      .then(setData)
+    Promise.all([
+      fetch("/api/moodle/dashboard").then((r) => r.json()),
+      fetch("/api/learn/progress?subject=calculus")
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+    ])
+      .then(([dash, prog]) => {
+        setData(dash);
+        if (prog) setCalcProg(prog);
+      })
       .finally(() => setLoading(false));
   }, []);
 
@@ -86,22 +100,104 @@ export default function DashboardPage() {
         </div>
         <div className="flex items-center gap-2">
           <Link
-            href="/workspace"
-            className="px-3 py-1.5 text-xs font-medium rounded bg-[var(--accent)] text-white"
+            href="/learn/calculus"
+            className="px-3.5 py-1.5 text-xs font-semibold rounded-md bg-[var(--accent)] text-[#071018] hover:brightness-110 transition"
           >
-            Open Study Workspace
+            Calculus I Academy
+          </Link>
+          <Link
+            href="/learn/statistics"
+            className="px-3.5 py-1.5 text-xs font-semibold rounded-md bg-[var(--math-green)] text-[#07140a] hover:brightness-110 transition"
+          >
+            Statistics (W1–W10)
           </Link>
           <Link
             href="/recall"
-            className="px-3 py-1.5 text-xs font-medium rounded surface hover:bg-[var(--bg-subtle)]"
+            className="px-3 py-1.5 text-xs font-medium rounded-md surface hover:bg-[var(--bg-subtle)]"
           >
             Active Recall ({data.local.dueFlashcardsCount} cards due)
           </Link>
         </div>
       </div>
 
+      {/* Visual Learning Academy — Calculus I Spotlight */}
+      <section className="elevated-surface rounded-xl p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1.5 max-w-2xl">
+            <h2 className="font-editorial text-2xl font-medium tracking-tight text-[var(--text-primary)]">
+              Calculus I: Early Transcendentals (Stewart 8th Ed.)
+            </h2>
+            <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
+              Learn topic-by-topic with 60fps 3Blue1Brown-style interactive animated graphs, step-by-step proofs, SIM1002 W1–W9 lecture examples, and self-check quizzes across all {CALCULUS_TOPICS.length} topics.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href={`/learn/calculus/${calcProg?.lastViewedTopic ?? CALCULUS_TOPICS[0].slug}`}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--accent)] text-[#071018] text-xs font-semibold hover:brightness-110 transition"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              {calcProg?.lastViewedTopic ? "Continue Learning" : "Start Topic 1.1"}
+            </Link>
+            <Link
+              href="/learn/calculus"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg subtle-surface text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)] transition"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-[var(--accent)]" />
+              Full Syllabus
+            </Link>
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-xs font-data">
+            <span className="text-[var(--text-secondary)]">
+              Calculus Mastery: {calcProg?.completedCount ?? 0} / {CALCULUS_TOPICS.length} topics mastered
+            </span>
+            <span className="text-[var(--accent)] font-semibold">
+              {Math.round(((calcProg?.completedCount ?? 0) / CALCULUS_TOPICS.length) * 100)}%
+            </span>
+          </div>
+          <div className="h-1.5 rounded-full bg-[var(--bg-page)] overflow-hidden border border-[var(--border-subtle)]">
+            <div
+              className="h-full rounded-full bg-[var(--accent)] transition-all"
+              style={{
+                width: `${Math.max(
+                  Math.round(((calcProg?.completedCount ?? 0) / CALCULUS_TOPICS.length) * 100),
+                  (calcProg?.completedCount ?? 0) > 0 ? 4 : 0,
+                )}%`,
+              }}
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {CALCULUS_CHAPTERS.map((ch) => {
+            const firstTopic = CALCULUS_TOPICS.find((t) => t.chapterId === ch.id);
+            if (!firstTopic) return null;
+            return (
+              <Link
+                key={ch.id}
+                href={`/learn/calculus/${firstTopic.slug}`}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[var(--bg-page)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)] transition"
+              >
+                <span
+                  className="w-1.5 h-1.5 rounded-full"
+                  style={{ backgroundColor: ch.accentColor }}
+                />
+                <span>
+                  Ch {ch.number}: {ch.title}
+                </span>
+                <ArrowRight className="w-3 h-3 opacity-60" />
+              </Link>
+            );
+          })}
+        </div>
+      </section>
+
       {!data.moodleConfigured && (
-        <div className="surface rounded p-4 border-l-4 border-l-amber-500">
+        <div className="rounded-xl p-4 bg-[rgba(240,172,95,0.06)] border border-[rgba(240,172,95,0.35)]">
           <div className="flex items-center gap-2 mb-1">
             <ProvenanceBadge type="UNVERIFIED" />
             <h2 className="text-sm font-semibold">Moodle Connection Not Configured</h2>

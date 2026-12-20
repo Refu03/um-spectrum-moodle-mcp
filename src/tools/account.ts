@@ -13,28 +13,36 @@ export function registerAccountTools(server: McpServer, ctx: ToolContext): void 
     async () => {
       try {
         const info = await ctx.discovery.getSiteInfo(true);
-        return toolSuccess({
-          sitename: info.sitename,
-          siteurl: info.siteurl,
-          moodleRelease: info.release ?? null,
-          moodleVersion: info.version ?? null,
-          user: {
-            id: info.userid,
-            username: info.username,
-            firstname: info.firstname,
-            lastname: info.lastname,
-            fullname: info.fullname,
-            lang: info.lang,
+        return toolSuccess(
+          {
+            sitename: info.sitename,
+            siteurl: info.siteurl,
+            moodleRelease: info.release ?? null,
+            moodleVersion: info.version ?? null,
+            auth: {
+              primaryMode: ctx.client.getPrimaryAuthMode(),
+              sessionFallbackConfigured: ctx.client.hasSessionFallback(),
+              readOnly: true,
+            },
+            user: {
+              id: info.userid,
+              username: info.username,
+              firstname: info.firstname,
+              lastname: info.lastname,
+              fullname: info.fullname,
+              lang: info.lang,
+            },
+            capabilities: {
+              canDownloadFiles: info.downloadfiles === 1,
+              canUploadFiles: info.uploadfiles === 1,
+              exposedFunctionCount: (info.functions ?? []).length,
+              exposedFunctions: (info.functions ?? []).map((f) => f.name),
+            },
           },
-          capabilities: {
-            canDownloadFiles: info.downloadfiles === 1,
-            canUploadFiles: info.uploadfiles === 1,
-            exposedFunctionCount: (info.functions ?? []).length,
-            exposedFunctions: (info.functions ?? []).map((f) => f.name),
-          },
-        });
+          ctx.client.getKnownSecrets()
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );

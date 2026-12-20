@@ -3,13 +3,13 @@ import { randomUUID } from "node:crypto";
 import http from "node:http";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { loadConfig } from "./config/config.js";
+import { getConfigSecrets, loadConfig } from "./config/config.js";
 import { createMoodleMcpServer } from "./server.js";
-import { Logger } from "./utils/logger.js";
+import { Logger, redactSecrets } from "./utils/logger.js";
 
 async function startStdio(): Promise<void> {
   const config = loadConfig();
-  const logger = new Logger(config.logLevel, [config.moodleToken]);
+  const logger = new Logger(config.logLevel, getConfigSecrets(config));
   const { server } = createMoodleMcpServer(config, { logger });
 
   const transport = new StdioServerTransport();
@@ -19,7 +19,7 @@ async function startStdio(): Promise<void> {
 
 async function startHttp(): Promise<void> {
   const config = loadConfig();
-  const logger = new Logger(config.logLevel, [config.moodleToken]);
+  const logger = new Logger(config.logLevel, getConfigSecrets(config));
   const { server } = createMoodleMcpServer(config, { logger });
 
   const transport = new StreamableHTTPServerTransport({
@@ -68,8 +68,14 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  // Always write fatal errors to stderr, never stdout
-  const message = err instanceof Error ? err.message : String(err);
-  process.stderr.write(`Fatal startup error: ${message}\n`);
+  // Always write fatal errors to stderr, never stdout, with secrets redacted
+  const rawMessage = err instanceof Error ? err.message : String(err);
+  const safeMessage = String(
+    redactSecrets(rawMessage, [
+      process.env.MOODLE_TOKEN,
+      process.env.MOODLE_SESSION_COOKIE,
+    ])
+  );
+  process.stderr.write(`Fatal startup error: ${safeMessage}\n`);
   process.exit(1);
 });

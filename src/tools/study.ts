@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { chunkDocumentUnits, searchChunks } from "../document-processing/chunk.js";
-import { extractDocumentContent } from "../document-processing/extract.js";
+import { type StructuredWarning, toStructuredWarning } from "../moodle/errors.js";
 import type {
   MoodleAssignmentsResponse,
   MoodleCalendarEventsResponse,
@@ -14,6 +14,7 @@ import type {
 import { htmlToPlainText } from "../moodle/validators.js";
 import { daysUntil, formatMoodleTimestamp } from "../utils/dates.js";
 import {
+  downloadAndExtractMoodleFile,
   fetchEnrolledCourses,
   getCourseViewUrl,
   indexCoursesById,
@@ -22,6 +23,7 @@ import {
   toolError,
   toolSuccess,
 } from "./helpers.js";
+import { collectAndDiffMoodleChanges } from "./sync.js";
 
 export function registerStudyTools(server: McpServer, ctx: ToolContext): void {
   server.registerTool(
@@ -32,9 +34,14 @@ export function registerStudyTools(server: McpServer, ctx: ToolContext): void {
         "Produce a comprehensive academic overview across all enrolled courses: course progress, upcoming deadlines, upcoming quizzes, calendar events, recent announcements, and available grades.",
       inputSchema: {
         daysAhead: z.number().int().min(1).max(90).default(14).describe("Lookahead window in days."),
+        includeChangesSinceLastSync: z
+          .boolean()
+          .default(false)
+          .describe("When true, attaches an incremental diff of changes since the last saved local sync snapshot (read-only peek)."),
       },
     },
-    async ({ daysAhead }) => {
+    async ({ daysAhead, includeChangesSinceLastSync }) => {
+      const secrets = ctx.client.getKnownSecrets();
       try {
         const tz = ctx.client.config.defaultTimezone;
         const now = Math.floor(Date.now() / 1000);
@@ -42,6 +49,7 @@ export function registerStudyTools(server: McpServer, ctx: ToolContext): void {
         const userId = await ctx.discovery.getUserId();
         const courses = await fetchEnrolledCourses(ctx);
         const courseMap = indexCoursesById(courses);
+        const warnings: StructuredWarning[] = [];
 
         // 1. Assignments
         const upcomingDeadlines: Array<Record<string, unknown>> = [];
@@ -64,8 +72,8 @@ export function registerStudyTools(server: McpServer, ctx: ToolContext): void {
               }
             }
           }
-        } catch {
-          // Optional if assignments API is disabled
+        } catch (err) {
+          warnings.push(toStructuredWarning(err, { scope: "assignments" }, secrets));
         }
 
         // 2. Quizzes
@@ -89,8 +97,8 @@ export function registerStudyTools(server: McpServer, ctx: ToolContext): void {
               });
             }
           }
-        } catch {
-          // Optional
+        } catch (err) {
+          warnings.push(toStructuredWarning(err, { scope: "quizzes" }, secrets));
         }
 
         // 3. Calendar events
@@ -117,8 +125,8 @@ export function registerStudyTools(server: McpServer, ctx: ToolContext): void {
               startTime: formatMoodleTimestamp(ev.timestart, tz),
             });
           }
-        } catch {
-          // Optional
+        } catch (err) {
+          warnings.push(toStructuredWarning(err, { scope: "calendar" }, secrets));
         }
 
         // 4. Recent announcements
@@ -129,22 +137,32 @@ export function registerStudyTools(server: McpServer, ctx: ToolContext): void {
             (f) => f.type === "news" || f.name.toLowerCase().includes("announcement")
           );
           for (const f of newsForums.slice(0, 6)) {
-            const disc = await ctx.client.call<MoodleForumDiscussionsResponse>(
-              "mod_forum_get_forum_discussions",
-              { forumid: f.id, page: 0, perpage: 2 }
-            );
-            for (const d of disc.discussions ?? []) {
-              recentAnnouncements.push({
-                courseId: f.course,
-                courseName: courseMap.get(f.course)?.fullname ?? `Course ${f.course}`,
-                subject: d.subject || d.name,
-                created: formatMoodleTimestamp(d.created, tz),
-                preview: htmlToPlainText(d.message).slice(0, 240),
-              });
+            try {
+              const disc = await ctx.client.call<MoodleForumDiscussionsResponse>(
+                "mod_forum_get_forum_discussions",
+                { forumid: f.id, page: 0, perpage: 2 }
+              );
+              for (const d of disc.discussions ?? []) {
+                recentAnnouncements.push({
+                  courseId: f.course,
+                  courseName: courseMap.get(f.course)?.fullname ?? `Course ${f.course}`,
+                  subject: d.subject || d.name,
+                  created: formatMoodleTimestamp(d.created, tz),
+                  preview: htmlToPlainText(d.message).slice(0, 240),
+                });
+              }
+            } catch (err) {
+              warnings.push(
+                toStructuredWarning(
+                  err,
+                  { scope: "forum_discussions", itemId: f.id, itemName: f.name },
+                  secrets
+                )
+              );
             }
           }
-        } catch {
-          // Optional
+        } catch (err) {
+          warnings.push(toStructuredWarning(err, { scope: "announcements" }, secrets));
         }
 
         // 5. Course overview grades
@@ -157,30 +175,46 @@ export function registerStudyTools(server: McpServer, ctx: ToolContext): void {
           for (const g of gradeRes.grades ?? []) {
             gradeMap.set(g.courseid, g.grade ? htmlToPlainText(g.grade) : null);
           }
-        } catch {
-          // Optional
+        } catch (err) {
+          warnings.push(toStructuredWarning(err, { scope: "grades" }, secrets));
         }
 
-        return toolSuccess({
-          timezone: tz,
-          generatedAt: new Date().toISOString(),
-          lookaheadDays: daysAhead,
-          enrolledCourses: courses.map((c) => ({
-            id: c.id,
-            fullname: c.fullname,
-            shortname: c.shortname,
-            progress: c.progress ?? null,
-            completed: c.completed ?? null,
-            currentOverviewGrade: gradeMap.get(c.id) ?? null,
-            courseUrl: getCourseViewUrl(ctx.client.config.moodleBaseUrl, c.id),
-          })),
-          upcomingDeadlines,
-          upcomingQuizzes,
-          upcomingEvents: upcomingEvents.slice(0, 20),
-          recentAnnouncements: recentAnnouncements.slice(0, 10),
-        });
+        let changesSinceLastSync: unknown = undefined;
+        if (includeChangesSinceLastSync) {
+          try {
+            const syncRes = await collectAndDiffMoodleChanges(ctx, { saveSnapshot: false });
+            changesSinceLastSync = syncRes.diff;
+            warnings.push(...syncRes.warnings);
+          } catch (err) {
+            warnings.push(toStructuredWarning(err, { scope: "incremental_diff" }, secrets));
+          }
+        }
+
+        return toolSuccess(
+          {
+            timezone: tz,
+            generatedAt: new Date().toISOString(),
+            lookaheadDays: daysAhead,
+            enrolledCourses: courses.map((c) => ({
+              id: c.id,
+              fullname: c.fullname,
+              shortname: c.shortname,
+              progress: c.progress ?? null,
+              completed: c.completed ?? null,
+              currentOverviewGrade: gradeMap.get(c.id) ?? null,
+              courseUrl: getCourseViewUrl(ctx.client.config.moodleBaseUrl, c.id),
+            })),
+            upcomingDeadlines,
+            upcomingQuizzes,
+            upcomingEvents: upcomingEvents.slice(0, 20),
+            recentAnnouncements: recentAnnouncements.slice(0, 10),
+            ...(changesSinceLastSync !== undefined ? { changesSinceLastSync } : {}),
+            ...(warnings.length > 0 ? { warnings } : {}),
+          },
+          secrets
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, secrets);
       }
     }
   );
@@ -213,6 +247,9 @@ export function registerStudyTools(server: McpServer, ctx: ToolContext): void {
           { courseid: courseId }
         );
 
+        const warnings: StructuredWarning[] = [];
+        const secrets = ctx.client.getKnownSecrets();
+
         let assignments: Array<Record<string, unknown>> = [];
         try {
           const assignRes = await ctx.client.call<MoodleAssignmentsResponse>(
@@ -225,8 +262,14 @@ export function registerStudyTools(server: McpServer, ctx: ToolContext): void {
             dueDate: formatMoodleTimestamp(a.duedate, tz),
             maxGrade: a.grade,
           }));
-        } catch {
-          // Optional
+        } catch (err) {
+          warnings.push(
+            toStructuredWarning(
+              err,
+              { scope: "assignments", itemId: courseId, itemName: course.fullname },
+              secrets
+            )
+          );
         }
 
         let quizzes: Array<Record<string, unknown>> = [];
@@ -241,41 +284,51 @@ export function registerStudyTools(server: McpServer, ctx: ToolContext): void {
             openingDate: formatMoodleTimestamp(q.timeopen, tz),
             closingDate: formatMoodleTimestamp(q.timeclose, tz),
           }));
-        } catch {
-          // Optional
+        } catch (err) {
+          warnings.push(
+            toStructuredWarning(
+              err,
+              { scope: "quizzes", itemId: courseId, itemName: course.fullname },
+              secrets
+            )
+          );
         }
 
-        return toolSuccess({
-          found: true,
-          timezone: tz,
-          course: {
-            id: course.id,
-            fullname: course.fullname,
-            shortname: course.shortname,
-            summary: htmlToPlainText(course.summary),
-            progress: course.progress ?? null,
-            startDate: formatMoodleTimestamp(course.startdate, tz),
-            endDate: formatMoodleTimestamp(course.enddate, tz),
-            courseUrl: getCourseViewUrl(ctx.client.config.moodleBaseUrl, course.id),
-          },
-          sections: (Array.isArray(sections) ? sections : []).map((s) => ({
-            sectionNumber: s.section,
-            name: s.name,
-            summary: htmlToPlainText(s.summary),
-            moduleCount: (s.modules ?? []).length,
-            resources: (s.modules ?? []).map((m) => ({
-              cmid: m.id,
-              name: m.name,
-              modname: m.modname,
-              url: sanitizeMoodleUrl(m.url) ?? null,
-              fileCount: (m.contents ?? []).length,
+        return toolSuccess(
+          {
+            found: true,
+            timezone: tz,
+            course: {
+              id: course.id,
+              fullname: course.fullname,
+              shortname: course.shortname,
+              summary: htmlToPlainText(course.summary),
+              progress: course.progress ?? null,
+              startDate: formatMoodleTimestamp(course.startdate, tz),
+              endDate: formatMoodleTimestamp(course.enddate, tz),
+              courseUrl: getCourseViewUrl(ctx.client.config.moodleBaseUrl, course.id),
+            },
+            sections: (Array.isArray(sections) ? sections : []).map((s) => ({
+              sectionNumber: s.section,
+              name: s.name,
+              summary: htmlToPlainText(s.summary),
+              moduleCount: (s.modules ?? []).length,
+              resources: (s.modules ?? []).map((m) => ({
+                cmid: m.id,
+                name: m.name,
+                modname: m.modname,
+                url: sanitizeMoodleUrl(m.url) ?? null,
+                fileCount: (m.contents ?? []).length,
+              })),
             })),
-          })),
-          assignments,
-          quizzes,
-        });
+            assignments,
+            quizzes,
+            ...(warnings.length > 0 ? { warnings } : {}),
+          },
+          secrets
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -309,6 +362,8 @@ export function registerStudyTools(server: McpServer, ctx: ToolContext): void {
         const weekPattern = new RegExp(`\\bweek\\s*0?${weekNumber}\\b`, "i");
 
         const weeklyResults = [];
+        const warnings: StructuredWarning[] = [];
+        const secrets = ctx.client.getKnownSecrets();
         for (const c of targets) {
           let sections: MoodleCourseSection[];
           try {
@@ -316,7 +371,14 @@ export function registerStudyTools(server: McpServer, ctx: ToolContext): void {
               "core_course_get_contents",
               { courseid: c.id }
             );
-          } catch {
+          } catch (err) {
+            warnings.push(
+              toStructuredWarning(
+                err,
+                { scope: "course_contents", itemId: c.id, itemName: c.fullname },
+                secrets
+              )
+            );
             continue;
           }
 
@@ -354,14 +416,18 @@ export function registerStudyTools(server: McpServer, ctx: ToolContext): void {
           }
         }
 
-        return toolSuccess({
-          weekNumber,
-          timezone: tz,
-          matchedSections: weeklyResults.length,
-          sections: weeklyResults,
-        });
+        return toolSuccess(
+          {
+            weekNumber,
+            timezone: tz,
+            matchedSections: weeklyResults.length,
+            sections: weeklyResults,
+            ...(warnings.length > 0 ? { warnings } : {}),
+          },
+          secrets
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -389,6 +455,8 @@ export function registerStudyTools(server: McpServer, ctx: ToolContext): void {
         const phrase = topic.toLowerCase();
 
         const hits: Array<Record<string, unknown> & { score: number }> = [];
+        const warnings: StructuredWarning[] = [];
+        const secrets = ctx.client.getKnownSecrets();
 
         for (const c of targets) {
           let sections: MoodleCourseSection[];
@@ -397,7 +465,14 @@ export function registerStudyTools(server: McpServer, ctx: ToolContext): void {
               "core_course_get_contents",
               { courseid: c.id }
             );
-          } catch {
+          } catch (err) {
+            warnings.push(
+              toStructuredWarning(
+                err,
+                { scope: "course_contents", itemId: c.id, itemName: c.fullname },
+                secrets
+              )
+            );
             continue;
           }
 
@@ -436,13 +511,17 @@ export function registerStudyTools(server: McpServer, ctx: ToolContext): void {
         }
 
         hits.sort((a, b) => b.score - a.score);
-        return toolSuccess({
-          topic,
-          totalFound: hits.length,
-          materials: hits.slice(0, limit),
-        });
+        return toolSuccess(
+          {
+            topic,
+            totalFound: hits.length,
+            materials: hits.slice(0, limit),
+            ...(warnings.length > 0 ? { warnings } : {}),
+          },
+          secrets
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -490,6 +569,8 @@ export function registerStudyTools(server: McpServer, ctx: ToolContext): void {
           filename: string;
           fileurl: string;
           mimetype: string | null;
+          filesize?: number;
+          timemodified?: number;
         }> = [];
 
         const sectionSummaries: Array<{
@@ -536,6 +617,8 @@ export function registerStudyTools(server: McpServer, ctx: ToolContext): void {
                   filename: f.filename,
                   fileurl: f.fileurl,
                   mimetype: f.mimetype ?? null,
+                  filesize: f.filesize,
+                  timemodified: f.timemodified,
                 });
               }
             }
@@ -545,19 +628,22 @@ export function registerStudyTools(server: McpServer, ctx: ToolContext): void {
         candidateFiles.sort((a, b) => b.score - a.score);
 
         const extractedDocuments = [];
+        const warnings: StructuredWarning[] = [];
+        const secrets = ctx.client.getKnownSecrets();
         for (const file of candidateFiles.slice(0, extractTopFiles)) {
           try {
-            const downloaded = await ctx.client.downloadFile(file.fileurl, file.filename);
-            const extracted = await extractDocumentContent(downloaded.buffer, {
+            const result = await downloadAndExtractMoodleFile(ctx, {
+              fileUrl: file.fileurl,
               filename: file.filename,
-              mimeType: downloaded.contentType,
-              sourceUrl: downloaded.url,
               courseId,
               courseName,
               sectionName: file.sectionName,
               moduleId: file.cmid,
               moduleName: file.moduleName,
+              timeModified: file.timemodified,
+              fileSize: file.filesize,
             });
+            const { extracted, url: safeSourceUrl, cacheHit } = result;
 
             if (extracted.supported && extracted.kind === "text") {
               const chunks = chunkDocumentUnits(extracted.units, extracted.metadata, {
@@ -573,9 +659,17 @@ export function registerStudyTools(server: McpServer, ctx: ToolContext): void {
                 filename: file.filename,
                 sectionName: file.sectionName,
                 moduleName: file.moduleName,
-                sourceUrl: downloaded.url,
+                sourceUrl: safeSourceUrl,
+                cacheHit,
                 totalUnits: extracted.metadata.totalUnits ?? null,
+                ...(extracted.metadata.totalPages !== undefined
+                  ? { totalPages: extracted.metadata.totalPages }
+                  : {}),
+                ...(extracted.metadata.totalSlides !== undefined
+                  ? { totalSlides: extracted.metadata.totalSlides }
+                  : {}),
                 unitType: extracted.metadata.unitType ?? null,
+                truncated: selectedChunks.length < chunks.length,
                 excerptChunks: selectedChunks.map((ch) => ({
                   unitLabel: ch.unitLabel,
                   unitNumber: ch.unitNumber,
@@ -584,32 +678,43 @@ export function registerStudyTools(server: McpServer, ctx: ToolContext): void {
               });
             }
           } catch (err) {
+            const warning = toStructuredWarning(
+              err,
+              { scope: "file_download", itemId: file.cmid, itemName: file.filename },
+              secrets
+            );
+            warnings.push(warning);
             extractedDocuments.push({
               filename: file.filename,
               sectionName: file.sectionName,
               moduleName: file.moduleName,
-              extractionError: err instanceof Error ? err.message : String(err),
+              extractionError: warning.message,
+              warning,
             });
           }
         }
 
-        return toolSuccess({
-          courseId,
-          courseName,
-          topic: topic ?? null,
-          sectionNumber: sectionNumber ?? null,
-          sectionSummaries,
-          availableFiles: candidateFiles.map((f) => ({
-            filename: f.filename,
-            sectionName: f.sectionName,
-            moduleName: f.moduleName,
-            mimetype: f.mimetype,
-            fileurl: sanitizeMoodleUrl(f.fileurl) ?? null,
-          })),
-          extractedDocuments,
-        });
+        return toolSuccess(
+          {
+            courseId,
+            courseName,
+            topic: topic ?? null,
+            sectionNumber: sectionNumber ?? null,
+            sectionSummaries,
+            availableFiles: candidateFiles.map((f) => ({
+              filename: f.filename,
+              sectionName: f.sectionName,
+              moduleName: f.moduleName,
+              mimetype: f.mimetype,
+              fileurl: sanitizeMoodleUrl(f.fileurl) ?? null,
+            })),
+            extractedDocuments,
+            ...(warnings.length > 0 ? { warnings } : {}),
+          },
+          secrets
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -679,19 +784,22 @@ export function registerStudyTools(server: McpServer, ctx: ToolContext): void {
           }
         }
 
-        return toolSuccess({
-          found: true,
-          courseId,
-          courseName: course.fullname,
-          hasExplicitObjectives: explicitSources.length > 0,
-          explicitSources,
-          note:
-            explicitSources.length === 0
-              ? "Moodle did not expose explicit learning objectives in the course or section text. Check attached syllabus PDFs if present, or label any inferred objectives clearly as AI-inferred."
-              : "Extracted directly from Moodle course metadata.",
-        });
+        return toolSuccess(
+          {
+            found: true,
+            courseId,
+            courseName: course.fullname,
+            hasExplicitObjectives: explicitSources.length > 0,
+            explicitSources,
+            note:
+              explicitSources.length === 0
+                ? "Moodle did not expose explicit learning objectives in the course or section text. Check attached syllabus PDFs if present, or label any inferred objectives clearly as AI-inferred."
+                : "Extracted directly from Moodle course metadata.",
+          },
+          ctx.client.getKnownSecrets()
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );

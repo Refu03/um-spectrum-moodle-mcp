@@ -2,28 +2,30 @@
 
 An AI-powered personal university study assistant connected directly to your **Moodle Learning Management System** via the official Moodle Web Services REST API.
 
-It consists of two modular, independent components:
+It consists of three modular components:
 
-1. **Moodle Study MCP Server (`src/`)**: A read-only TypeScript Model Context Protocol (MCP) server exposing 38+ structured tools, 9 resources/templates, and 7 study prompts, plus document extraction for PDF, DOCX, PPTX, XLSX, TXT/CSV, and images.
-2. **Moodle Study AI Skill (`moodle-study-skill/`)**: A comprehensive Agent Skill (`SKILL.md`, references, and worked examples) that turns any compatible AI assistant into a rigorous university tutor, mathematical coach, revision planner, and academic progress analyst.
+1. **Moodle Study MCP Server (`src/`)**: A strictly read-only TypeScript Model Context Protocol (MCP) server exposing 41 structured tools (including incremental change detection via `moodle_get_changes_since_last_sync`), 10 resources/templates, and 7 study prompts — featuring token + browser-session cookie fallback auth, per-hop redirect SSRF protection, a local TTL/size-bounded file cache, outline/range document extraction (PDF, DOCX, PPTX, XLSX, TXT/CSV/HTML, images), and structured partial-failure warnings.
+2. **Moodle Study AI Skills (`moodle-study-skills/` & `moodle-study-skill/`)**: 20 specialised Agent Skills (`SKILL.md`, references, and worked examples) that turn any compatible AI assistant into a rigorous university tutor, mathematical coach, revision planner, and academic progress analyst.
+3. **Interactive Study Web App (`apps/web/`)**: A local-first Next.js App Router companion with SQLite persistence, interactive visual `/learn` curricula (Calculus I, Statistics, Basic Mathematics) with animated canvases and KaTeX math, AI Tutor, Active Recall, Flashcards, and Study Planner.
 
 ---
 
 ## Architecture
 
 ```text
-Moodle LMS (REST Web Services + webservice/pluginfile.php)
+Moodle LMS (REST Web Services + Session Fallback + pluginfile.php)
         │
         ▼
 Moodle Study MCP Server (TypeScript, @modelcontextprotocol/sdk, Zod)
-  ├── MoodleClient & Discovery (auth, retries, error mapping, SSRF protection)
-  ├── Document Processor (PDF page extraction, PPTX slides, DOCX, XLSX, CSV/TXT)
-  ├── MCP Tools (Account, Courses, Content, Files, Assignments, Quizzes, Grades, Calendar, Forums, Study)
+  ├── MoodleClient & Discovery (token/session auth, read-only guard, retries, per-hop SSRF protection)
+  ├── Local Cache & Sync Store (.moodle-cache/ TTL file cache + incremental sync snapshots)
+  ├── Document Processor (PDF page extraction, PPTX slides, DOCX, XLSX, CSV/TXT, outline & range modes)
+  ├── MCP Tools (Account, Courses, Content, Files, Assignments, Quizzes, Grades, Calendar, Forums, Study, Sync)
   ├── MCP Resources (moodle://me/*, moodle://dashboard, moodle://course/{courseId}/*, moodle://calendar/upcoming)
   └── MCP Prompts (study_course, revise_topic, prepare_for_exam, assignment_planner, ...)
         │
         ▼
-AI Assistant + Moodle Study Skill (moodle-study-skill/SKILL.md)
+AI Assistant + 20 Moodle Study Skills (moodle-study-skills/) & Next.js Study Web App (apps/web/)
 ```
 
 ---
@@ -78,11 +80,16 @@ cp .env.example .env
 | Variable | Required | Default | Description |
 |---|---|---|---|
 | `MOODLE_BASE_URL` | Yes | — | Base URL of your Moodle site (e.g., `https://moodle.university.edu`) |
-| `MOODLE_TOKEN` | Yes | — | Your Moodle Web Services token |
+| `MOODLE_TOKEN` | Yes* | — | Your Moodle Web Services token (*required unless using `MOODLE_SESSION_COOKIE`) |
+| `MOODLE_SESSION_COOKIE` | No | — | Optional read-only `MoodleSession` cookie fallback when SSO/admin blocks tokens or for file downloads |
+| `MOODLE_AUTH_MODE` | No | `auto` | `auto` (prefer token, fall back to session), `token`, or `session` |
 | `MOODLE_DEFAULT_FORMAT` | No | `json` | Moodle REST format (`json` recommended) |
 | `REQUEST_TIMEOUT` | No | `30000` | HTTP request timeout in milliseconds |
-| `LOG_LEVEL` | No | `info` | `debug`, `info`, `warn`, `error`, or `silent` (always logged to `stderr`) |
+| `LOG_LEVEL` | No | `info` | `debug`, `info`, `warn`, `error`, or `silent` (always logged to `stderr` with secret redaction) |
 | `MAX_FILE_SIZE_BYTES` | No | `26214400` | Max download size for `moodle_get_file` (25 MB default) |
+| `MOODLE_CACHE_DIR` | No | `.moodle-cache` | Local cache directory for extracted files and incremental sync snapshots |
+| `MOODLE_CACHE_TTL_MS` | No | `86400000` | Local file cache TTL in milliseconds (24 hours default; `0` disables caching) |
+| `MOODLE_CACHE_MAX_BYTES` | No | `104857600` | Max total disk budget for local file cache (100 MB default) |
 | `DEFAULT_TIMEZONE` | No | `UTC` | IANA timezone for date formatting (e.g., `Asia/Kuala_Lumpur`) |
 | `MCP_TRANSPORT` | No | `stdio` | `stdio` (local) or `http` (Streamable HTTP) |
 | `MCP_HTTP_PORT` | No | `3000` | Port when `MCP_TRANSPORT=http` |
@@ -108,10 +115,11 @@ This checks your token against `core_webservice_get_site_info`, lists which Mood
 npm run dev
 ```
 This launches the Next.js App Router study website bound to `127.0.0.1:3000` with:
-- Local SQLite persistence (`./data/moodle-study.db`)
-- Shared server-side Moodle integration (tokens never leave the server)
+- Local SQLite persistence (`./data/moodle-study.db`) including `/learn` lesson progress tracking (`/api/learn/progress`)
+- Shared server-side Moodle integration (tokens and session cookies never leave the server)
+- Interactive `/learn` Visual Curriculum Hub covering **Calculus I** (`SIM1002`, 6 chapters / 29 topics), **Statistics** (`SIX1016`, 5 modules / 16 topics), and **Basic Mathematics** (`SIM1001`, 6 modules / 17 topics) with interactive canvases, KaTeX math rendering, formal derivations, worked examples, and self-checks
 - All 20 Agent Skills via `moodle-study-skills/`
-- Merged local coursework & interactive study suites (`coursework/`) accessible at `/coursework`, `/library`, and `/assignments`
+- Optional local coursework & interactive study suites (`coursework/`, gitignored) accessible at `/coursework`, `/library`, and `/assignments`
 - Document reader, AI Tutor with Anti-Slop Quality Gate, Mathematics Workshop (`mathjs` + KaTeX), Active Recall, Flashcards, Revision Notes, Assignments, Calendar, Study Planner, Academic Analytics, Knowledge Graph, and Settings.
 
 ### Merged Local Coursework & Study Guides (`coursework/`)
@@ -206,7 +214,7 @@ npm run validate-skills
 ```bash
 npm test
 ```
-Runs mocked unit tests for the Moodle REST client, course/content search, assignment deadline classification, grade analysis rules, SSRF protection, secret redaction, and MCP server handshake/discovery.
+Runs mocked unit tests for the Moodle REST client, session-cookie fallback auth, per-hop redirect SSRF protection, local file cache & outline/range document extraction, incremental sync snapshots (`moodle_get_changes_since_last_sync`), partial-failure resilience, course/content search, assignment deadline classification, grade analysis rules, secret redaction, SQLite persistence, and MCP server handshake/discovery.
 
 ### Live Moodle Integration Tests (Optional, Read-Only)
 ```bash
@@ -237,7 +245,8 @@ Automatically skipped unless `MOODLE_BASE_URL` and `MOODLE_TOKEN` are configured
 | `mod_forum_get_forums_by_courses` | `moodle_get_forums`, `moodle_get_announcements`, dashboard |
 | `mod_forum_get_forum_discussions` | `moodle_get_forum_discussions`, `moodle_get_announcements` |
 | `mod_forum_get_discussion_posts` | `moodle_get_forum_posts` |
-| `webservice/pluginfile.php` | `moodle_get_file`, `moodle_prepare_revision_materials` |
+| `webservice/pluginfile.php` / `pluginfile.php` | `moodle_get_file`, `moodle_prepare_revision_materials` (token or session fallback) |
+| Local Snapshot Diff | `moodle_get_changes_since_last_sync` (tracks new/updated files, deadlines, quizzes & announcements) |
 
 ---
 

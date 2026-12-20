@@ -35,12 +35,15 @@ export function StudyProvider({ children }: { children: React.ReactNode }) {
   const [activeCourseId, setActiveCourseId] = useState<number | null>(null);
   const [activeCourseName, setActiveCourseName] = useState<string | null>(null);
   const [activeMaterial, setActiveMaterial] = useState<ActiveMaterial | null>(null);
-  const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [theme, setTheme] = useState<"light" | "dark">("dark");
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   useEffect(() => {
     const savedTheme = localStorage.getItem("moodle_study_theme");
-    if (savedTheme === "dark") {
+    if (savedTheme === "light") {
+      setTheme("light");
+      document.documentElement.classList.remove("dark");
+    } else {
       setTheme("dark");
       document.documentElement.classList.add("dark");
     }

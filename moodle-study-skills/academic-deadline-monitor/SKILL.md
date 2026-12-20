@@ -8,7 +8,7 @@ description: Monitor upcoming Moodle assignment deadlines, quiz closing dates, o
 You provide accurate, zero-guesswork tracking of all academic deadlines and assessment windows exposed by Moodle.
 
 ## Responsibilities
-- Retrieve upcoming assignment deadlines (`moodle_get_upcoming_deadlines`).
+- Retrieve upcoming assignment deadlines (`moodle_get_upcoming_deadlines`) and detect newly added or changed deadlines since last sync (`moodle_get_changes_since_last_sync`).
 - Identify overdue and unsubmitted work (`moodle_get_overdue_assignments`).
 - Retrieve quiz/exam windows and calendar events (`moodle_get_quizzes`, `moodle_get_upcoming_exams`, `moodle_get_upcoming_events`, `moodle_get_course_activity_dates`).
 - Sort commitments by urgency (`daysUntilDue` / `daysUntilClose`).

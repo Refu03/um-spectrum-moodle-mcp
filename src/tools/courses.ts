@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { type StructuredWarning, toStructuredWarning } from "../moodle/errors.js";
 import type { MoodleCourse } from "../moodle/types.js";
 import { htmlToPlainText } from "../moodle/validators.js";
 import { formatMoodleTimestamp } from "../utils/dates.js";
@@ -86,12 +87,15 @@ export function registerCourseTools(server: McpServer, ctx: ToolContext): void {
         );
         const paged = paginate(normalized, page, perPage);
 
-        return toolSuccess({
-          timezone: tz,
-          ...paged,
-        });
+        return toolSuccess(
+          {
+            timezone: tz,
+            ...paged,
+          },
+          ctx.client.getKnownSecrets()
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -126,7 +130,9 @@ export function registerCourseTools(server: McpServer, ctx: ToolContext): void {
           totalTracked?: number;
           completedCount?: number;
           note?: string;
+          warning?: StructuredWarning;
         } = { available: false };
+        const secrets = ctx.client.getKnownSecrets();
 
         if (await ctx.discovery.hasFunction("core_completion_get_activities_completion_status")) {
           try {
@@ -143,21 +149,29 @@ export function registerCourseTools(server: McpServer, ctx: ToolContext): void {
               totalTracked: statuses.length,
               completedCount: statuses.filter((s) => s.state > 0).length,
             };
-          } catch {
+          } catch (err) {
             completionSummary = {
               available: false,
               note: "Activity completion tracking is not enabled or permitted for this course.",
+              warning: toStructuredWarning(
+                err,
+                { scope: "course_completion", itemId: courseId, itemName: match.fullname },
+                secrets
+              ),
             };
           }
         }
 
-        return toolSuccess({
-          found: true,
-          course: normalized,
-          completionSummary,
-        });
+        return toolSuccess(
+          {
+            found: true,
+            course: normalized,
+            completionSummary,
+          },
+          secrets
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -206,6 +220,8 @@ export function registerCourseTools(server: McpServer, ctx: ToolContext): void {
 
         const enrolledIds = new Set(enrolled.map((c) => c.id));
         const extraMatches: Array<ReturnType<typeof normalizeCourse> & { enrolled: boolean }> = [];
+        const warnings: StructuredWarning[] = [];
+        const secrets = ctx.client.getKnownSecrets();
 
         if (await ctx.discovery.hasFunction("core_course_search_courses")) {
           try {
@@ -227,20 +243,26 @@ export function registerCourseTools(server: McpServer, ctx: ToolContext): void {
                 });
               }
             }
-          } catch {
-            // Fall back silently to enrolled matches if site-wide search is restricted
+          } catch (err) {
+            warnings.push(
+              toStructuredWarning(err, { scope: "course_search", itemName: query }, secrets)
+            );
           }
         }
 
         const combined = [...enrolledMatches, ...extraMatches];
-        return toolSuccess({
-          query,
-          limitToEnrolled: false,
-          totalMatches: combined.length,
-          courses: combined,
-        });
+        return toolSuccess(
+          {
+            query,
+            limitToEnrolled: false,
+            totalMatches: combined.length,
+            courses: combined,
+            ...(warnings.length > 0 ? { warnings } : {}),
+          },
+          secrets
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );

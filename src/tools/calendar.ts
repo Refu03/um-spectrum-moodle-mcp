@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { type StructuredWarning, toStructuredWarning } from "../moodle/errors.js";
 import type {
   MoodleActionEventsResponse,
   MoodleAssignmentsResponse,
@@ -73,13 +74,16 @@ export function registerCalendarTools(server: McpServer, ctx: ToolContext): void
           .sort((a, b) => a.timestart - b.timestart)
           .map((e) => normalizeCalendarEvent(e, tz));
 
-        return toolSuccess({
-          timezone: tz,
-          totalEvents: normalized.length,
-          events: normalized,
-        });
+        return toolSuccess(
+          {
+            timezone: tz,
+            totalEvents: normalized.length,
+            events: normalized,
+          },
+          ctx.client.getKnownSecrets()
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -112,12 +116,15 @@ export function registerCalendarTools(server: McpServer, ctx: ToolContext): void
             }
           );
           const events = (res.events ?? []).map((e) => normalizeCalendarEvent(e, tz));
-          return toolSuccess({
-            timezone: tz,
-            source: "core_calendar_get_action_events_by_timesort",
-            totalEvents: events.length,
-            events,
-          });
+          return toolSuccess(
+            {
+              timezone: tz,
+              source: "core_calendar_get_action_events_by_timesort",
+              totalEvents: events.length,
+              events,
+            },
+            ctx.client.getKnownSecrets()
+          );
         }
 
         const fallback = await ctx.client.call<MoodleCalendarEventsResponse>(
@@ -137,14 +144,17 @@ export function registerCalendarTools(server: McpServer, ctx: ToolContext): void
           .slice(0, limit)
           .map((e) => normalizeCalendarEvent(e, tz));
 
-        return toolSuccess({
-          timezone: tz,
-          source: "core_calendar_get_calendar_events",
-          totalEvents: events.length,
-          events,
-        });
+        return toolSuccess(
+          {
+            timezone: tz,
+            source: "core_calendar_get_calendar_events",
+            totalEvents: events.length,
+            events,
+          },
+          ctx.client.getKnownSecrets()
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -192,6 +202,9 @@ export function registerCalendarTools(server: McpServer, ctx: ToolContext): void
           }
         }
 
+        const warnings: StructuredWarning[] = [];
+        const secrets = ctx.client.getKnownSecrets();
+
         // Enrich with assignment & quiz dates if module dates array was empty
         if (await ctx.discovery.hasFunction("mod_assign_get_assignments")) {
           try {
@@ -213,8 +226,10 @@ export function registerCalendarTools(server: McpServer, ctx: ToolContext): void
                 }
               }
             }
-          } catch {
-            // Optional enrichment
+          } catch (err) {
+            warnings.push(
+              toStructuredWarning(err, { scope: "assignments", itemId: courseId }, secrets)
+            );
           }
         }
 
@@ -236,20 +251,26 @@ export function registerCalendarTools(server: McpServer, ctx: ToolContext): void
                 });
               }
             }
-          } catch {
-            // Optional enrichment
+          } catch (err) {
+            warnings.push(
+              toStructuredWarning(err, { scope: "quizzes", itemId: courseId }, secrets)
+            );
           }
         }
 
         items.sort((a, b) => a.unix - b.unix);
-        return toolSuccess({
-          courseId,
-          timezone: tz,
-          totalDates: items.length,
-          dates: items.map(({ unix: _u, ...rest }) => rest),
-        });
+        return toolSuccess(
+          {
+            courseId,
+            timezone: tz,
+            totalDates: items.length,
+            dates: items.map(({ unix: _u, ...rest }) => rest),
+            ...(warnings.length > 0 ? { warnings } : {}),
+          },
+          secrets
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );

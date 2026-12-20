@@ -102,3 +102,14 @@ export const appSettings = sqliteTable("app_settings", {
   value: text("value").notNull(),
   updatedAt: integer("updated_at").notNull(),
 });
+
+export const learningProgress = sqliteTable("learning_progress", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  subjectSlug: text("subject_slug").notNull(),
+  topicSlug: text("topic_slug").notNull(),
+  status: text("status").notNull().default("not_started"),
+  checksPassed: integer("checks_passed").notNull().default(0),
+  checksTotal: integer("checks_total").notNull().default(0),
+  lastViewedAt: integer("last_viewed_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});

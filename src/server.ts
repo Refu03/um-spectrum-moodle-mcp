@@ -1,5 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { AppConfig } from "./config/config.js";
+import { LocalFileCache } from "./cache/file-cache.js";
+import { SyncSnapshotStore } from "./cache/sync-snapshot.js";
+import { type AppConfig, getConfigSecrets } from "./config/config.js";
 import { type FetchLike, MoodleClient } from "./moodle/client.js";
 import { MoodleDiscovery } from "./moodle/discovery.js";
 import { registerStudyPrompts } from "./prompts/study-prompts.js";
@@ -18,11 +20,14 @@ import type { ToolContext } from "./tools/helpers.js";
 import { registerLocalCourseworkTools } from "./tools/local-coursework.js";
 import { registerQuizTools } from "./tools/quizzes.js";
 import { registerStudyTools } from "./tools/study.js";
+import { registerSyncTools } from "./tools/sync.js";
 import { Logger } from "./utils/logger.js";
 
 export interface CreateServerOptions {
   fetchFn?: FetchLike;
   logger?: Logger;
+  fileCache?: LocalFileCache;
+  snapshotStore?: SyncSnapshotStore;
 }
 
 export function createMoodleMcpServer(
@@ -33,9 +38,11 @@ export function createMoodleMcpServer(
   client: MoodleClient;
   discovery: MoodleDiscovery;
   logger: Logger;
+  fileCache: LocalFileCache;
+  snapshotStore: SyncSnapshotStore;
 } {
   const logger =
-    options.logger ?? new Logger(config.logLevel, [config.moodleToken]);
+    options.logger ?? new Logger(config.logLevel, getConfigSecrets(config));
 
   const client = new MoodleClient({
     config,
@@ -43,8 +50,19 @@ export function createMoodleMcpServer(
     fetchFn: options.fetchFn,
   });
 
+  const cacheDir = config.cacheDir ?? ".moodle-cache";
+  const fileCache =
+    options.fileCache ??
+    new LocalFileCache({
+      cacheDir,
+      ttlMs: config.cacheTtlMs ?? 86400000,
+      maxBytes: config.cacheMaxBytes ?? 104857600,
+    });
+  const snapshotStore =
+    options.snapshotStore ?? new SyncSnapshotStore(cacheDir);
+
   const discovery = new MoodleDiscovery(client);
-  const ctx: ToolContext = { client, discovery };
+  const ctx: ToolContext = { client, discovery, fileCache, snapshotStore };
 
   const server = new McpServer({
     name: "moodle-study-mcp",
@@ -62,6 +80,7 @@ export function createMoodleMcpServer(
   registerCalendarTools(server, ctx);
   registerForumTools(server, ctx);
   registerStudyTools(server, ctx);
+  registerSyncTools(server, ctx);
   registerLocalCourseworkTools(server);
 
   // Register all MCP resources
@@ -72,5 +91,5 @@ export function createMoodleMcpServer(
   // Register all MCP prompts
   registerStudyPrompts(server);
 
-  return { server, client, discovery, logger };
+  return { server, client, discovery, logger, fileCache, snapshotStore };
 }

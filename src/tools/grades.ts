@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { type StructuredWarning, toStructuredWarning } from "../moodle/errors.js";
 import type {
   MoodleGradeItem,
   MoodleGradeItemsResponse,
@@ -79,12 +80,16 @@ export function registerGradeTools(server: McpServer, ctx: ToolContext): void {
           };
         });
 
-        return toolSuccess({
-          totalCourses: grades.length,
-          grades,
-        });
+        return toolSuccess(
+          {
+            totalCourses: grades.length,
+            grades,
+            ...(res.warnings && res.warnings.length > 0 ? { moodleWarnings: res.warnings } : {}),
+          },
+          ctx.client.getKnownSecrets()
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -113,14 +118,18 @@ export function registerGradeTools(server: McpServer, ctx: ToolContext): void {
           normalizeGradeItem(item, tz)
         );
 
-        return toolSuccess({
-          courseId,
-          timezone: tz,
-          totalItems: items.length,
-          gradeItems: items,
-        });
+        return toolSuccess(
+          {
+            courseId,
+            timezone: tz,
+            totalItems: items.length,
+            gradeItems: items,
+            ...(res.warnings && res.warnings.length > 0 ? { moodleWarnings: res.warnings } : {}),
+          },
+          ctx.client.getKnownSecrets()
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -143,6 +152,8 @@ export function registerGradeTools(server: McpServer, ctx: ToolContext): void {
         const targets = courseId ? courses.filter((c) => c.id === courseId) : courses;
 
         const results = [];
+        const warnings: StructuredWarning[] = [];
+        const secrets = ctx.client.getKnownSecrets();
         for (const c of targets) {
           try {
             const res = await ctx.client.call<MoodleGradeItemsResponse>(
@@ -157,18 +168,28 @@ export function registerGradeTools(server: McpServer, ctx: ToolContext): void {
                 ...normalizeGradeItem(i, tz),
               }));
             results.push(...items);
-          } catch {
-            // Skip courses where gradebook access is restricted
+          } catch (err) {
+            warnings.push(
+              toStructuredWarning(
+                err,
+                { scope: "course_grades", itemId: c.id, itemName: c.fullname },
+                secrets
+              )
+            );
           }
         }
 
-        return toolSuccess({
-          timezone: tz,
-          totalAssignmentGrades: results.length,
-          assignmentGrades: results,
-        });
+        return toolSuccess(
+          {
+            timezone: tz,
+            totalAssignmentGrades: results.length,
+            assignmentGrades: results,
+            ...(warnings.length > 0 ? { warnings } : {}),
+          },
+          secrets
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -191,6 +212,8 @@ export function registerGradeTools(server: McpServer, ctx: ToolContext): void {
         const targets = courseId ? courses.filter((c) => c.id === courseId) : courses;
 
         const reports = [];
+        const warnings: StructuredWarning[] = [];
+        const secrets = ctx.client.getKnownSecrets();
         for (const c of targets) {
           try {
             const res = await ctx.client.call<MoodleGradeItemsResponse>(
@@ -207,24 +230,35 @@ export function registerGradeTools(server: McpServer, ctx: ToolContext): void {
               accessible: true,
               gradeItems: items,
             });
-          } catch {
+          } catch (err) {
+            const warning = toStructuredWarning(
+              err,
+              { scope: "course_grades", itemId: c.id, itemName: c.fullname },
+              secrets
+            );
+            warnings.push(warning);
             reports.push({
               courseId: c.id,
               courseName: c.fullname,
               courseShortname: c.shortname,
               accessible: false,
+              warning,
               gradeItems: [],
             });
           }
         }
 
-        return toolSuccess({
-          timezone: tz,
-          courseCount: reports.length,
-          reports,
-        });
+        return toolSuccess(
+          {
+            timezone: tz,
+            courseCount: reports.length,
+            reports,
+            ...(warnings.length > 0 ? { warnings } : {}),
+          },
+          secrets
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );
@@ -247,6 +281,8 @@ export function registerGradeTools(server: McpServer, ctx: ToolContext): void {
         const targets = courseId ? courses.filter((c) => c.id === courseId) : courses;
 
         const courseAnalyses = [];
+        const warnings: StructuredWarning[] = [];
+        const secrets = ctx.client.getKnownSecrets();
 
         for (const c of targets) {
           let items: MoodleGradeItem[] = [];
@@ -256,12 +292,19 @@ export function registerGradeTools(server: McpServer, ctx: ToolContext): void {
               { courseid: c.id, userid: userId }
             );
             items = res.usergrades?.[0]?.gradeitems ?? [];
-          } catch {
+          } catch (err) {
+            const warning = toStructuredWarning(
+              err,
+              { scope: "course_grades", itemId: c.id, itemName: c.fullname },
+              secrets
+            );
+            warnings.push(warning);
             courseAnalyses.push({
               courseId: c.id,
               courseName: c.fullname,
               accessible: false,
               note: "Gradebook is hidden or not accessible via API for this course.",
+              warning,
             });
             continue;
           }
@@ -339,19 +382,23 @@ export function registerGradeTools(server: McpServer, ctx: ToolContext): void {
           });
         }
 
-        return toolSuccess({
-          timezone: tz,
-          rulesApplied: [
-            "No missing grades fabricated",
-            "Ungraded assessments are excluded from averages (never treated as zero)",
-            "Raw marks and percentages are reported separately",
-            "Weights are applied only when Moodle exposes weightraw",
-            "No official cumulative GPA is claimed",
-          ],
-          courses: courseAnalyses,
-        });
+        return toolSuccess(
+          {
+            timezone: tz,
+            rulesApplied: [
+              "No missing grades fabricated",
+              "Ungraded assessments are excluded from averages (never treated as zero)",
+              "Raw marks and percentages are reported separately",
+              "Weights are applied only when Moodle exposes weightraw",
+              "No official cumulative GPA is claimed",
+            ],
+            courses: courseAnalyses,
+            ...(warnings.length > 0 ? { warnings } : {}),
+          },
+          secrets
+        );
       } catch (err) {
-        return toolError(err, [ctx.client.config.moodleToken]);
+        return toolError(err, ctx.client.getKnownSecrets());
       }
     }
   );

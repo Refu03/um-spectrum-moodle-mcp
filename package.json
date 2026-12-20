@@ -8,10 +8,17 @@
   ],
   "main": "dist/index.js",
   "bin": {
-    "moodle-study-mcp": "dist/index.js"
+    "moodle-study-mcp": "./dist/index.js"
   },
+  "files": [
+    "dist",
+    "moodle-study-skills",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "build": "tsc",
+    "prepack": "npm run build",
     "build:web": "npm --workspace=apps/web run build",
     "build:all": "npm run build && npm run build:web",
     "dev": "npm --workspace=apps/web run dev",
